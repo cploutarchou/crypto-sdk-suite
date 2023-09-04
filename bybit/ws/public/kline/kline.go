@@ -1,73 +1,62 @@
 package kline
 
 import (
-	"encoding/json"
 	"fmt"
-
 	"github.com/cploutarchou/crypto-sdk-suite/bybit/ws/client"
 )
 
 type TheKline struct {
 	client   *client.WSClient
 	Messages chan []byte
-	StopChan chan struct{}
 }
 
-func (w *TheKline) SetClient(client_ *client.WSClient) *TheKline {
-	w.client = client_
+func (w *TheKline) SetClient(client *client.WSClient) *TheKline {
+	w.client = client
 	return w
 }
 
 func (w *TheKline) Subscribe(topics ...string) error {
-	topicJSON, err := json.Marshal(topics)
-	if err != nil {
-		return fmt.Errorf("failed to marshal topics: %v", err)
-	}
+	return w.client.Subscribe(topics...)
 
-	message := fmt.Sprintf(`{"op":"subscribe","args":%s}`, string(topicJSON))
-	return w.client.Conn.WriteMessage(client.WSMessageText, []byte(message))
 }
 
 func (w *TheKline) Unsubscribe(topics ...string) error {
-	topicJSON, err := json.Marshal(topics)
-	if err != nil {
-		return fmt.Errorf("failed to marshal topics: %v", err)
-	}
-
-	message := fmt.Sprintf(`{"op":"unsubscribe","args":%s}`, string(topicJSON))
-	return w.client.Conn.WriteMessage(client.WSMessageText, []byte(message))
+	return w.client.Unsubscribe(topics...)
 }
 
-func (w *TheKline) Receive() (int, []byte, error) {
-	return w.client.Conn.ReadMessage()
+func (w *TheKline) Receive() ([]byte, error) {
+	return w.client.Receive()
 }
 
 func (w *TheKline) Close() {
 	w.client.Close()
+
 }
 
 func (w *TheKline) AddSymbols(symbols ...string) error {
+	// Prepare the kline subscription message for each symbol
 	var subscriptions []string
 	for _, symbol := range symbols {
-		subscription := fmt.Sprintf("kline.%s", symbol)
+		subscription := fmt.Sprintf("kline.%s", symbol) // Modify this format according to the actual expected format by the WebSocket server.
 		subscriptions = append(subscriptions, subscription)
 	}
 
+	// Send the kline subscription request
 	if err := w.Subscribe(subscriptions...); err != nil {
 		return fmt.Errorf("failed to subscribe to kline channel: %v", err)
 	}
 
+	// Wait and process the incoming data continuously
 	for {
-		select {
-		case <-w.StopChan:
-			return nil
-		default:
-			_, message, err := w.Receive()
-			if err != nil {
-				return fmt.Errorf("error receiving message: %v", err)
-			}
-			w.Messages <- message
+		message, err := w.Receive()
+		if err != nil {
+			// You might want to handle this error, for example, by trying to reconnect.
+			return fmt.Errorf("error receiving message: %v", err)
 		}
+
+		// stream data processing to channel
+		w.Messages <- message
+
 	}
 }
 
@@ -75,14 +64,9 @@ func (w *TheKline) GetMessagesChan() <-chan []byte {
 	return w.Messages
 }
 
-func (w *TheKline) Stop() {
-	w.StopChan <- struct{}{}
-}
-
-func New(client_ *client.WSClient, channel, environment, subChannel string) *TheKline {
+func New(client *client.WSClient, channel, environment, subChannel string) *TheKline {
 	return &TheKline{
-		client:   client_,
+		client:   client,
 		Messages: make(chan []byte),
-		StopChan: make(chan struct{}),
 	}
 }

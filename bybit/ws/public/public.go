@@ -1,22 +1,58 @@
 package public
 
-import "github.com/cploutarchou/crypto-sdk-suite/bybit/ws/client"
+import (
+	"github.com/cploutarchou/crypto-sdk-suite/bybit/ws/public/liquidation"
+	ltkline "github.com/cploutarchou/crypto-sdk-suite/bybit/ws/public/lt-kline"
+	ltnav "github.com/cploutarchou/crypto-sdk-suite/bybit/ws/public/lt-nav"
+	ltticker "github.com/cploutarchou/crypto-sdk-suite/bybit/ws/public/lt-ticker"
+	"github.com/cploutarchou/crypto-sdk-suite/bybit/ws/public/orderbook"
+	"github.com/cploutarchou/crypto-sdk-suite/bybit/ws/public/ticker"
+	"github.com/cploutarchou/crypto-sdk-suite/bybit/ws/public/trade"
+)
 
 type Public interface {
-	// AddSymbols adds symbols to the subscription list
-	AddSymbols(symbols ...string) error
-	// Subscribe subscribes to the given topics
-	Subscribe(topics ...string) error
-	// Unsubscribe unsubscribes from the given topics
-	Unsubscribe(topics ...string) error
-	// Receive receives messages from the WebSocket connection
-	Receive() (int, []byte, error)
-	// Close closes the WebSocket connection
-	Close()
+	Liquidation() *liquidation.Liquidation
+	LtKline() *ltkline.LtKline
+	LtNav() *ltnav.LtNav
+	LtTickers() *ltticker.LtTicker
+	OrderBook() *orderbook.OrderBook
+	Ticker() *ticker.Ticker
+	Trade() *trade.Trade
 }
 
 type implPublic struct {
-	client   *client.WSClient
-	Messages chan []byte
-	StopChan chan struct{}
+}
+
+func (i *implPublic) Liquidation() *liquidation.Liquidation {
+	return liquidation.New()
+}
+
+func (i *implPublic) LtKline() *ltkline.LtKline {
+	return ltkline.New()
+
+}
+
+func (i *implPublic) LtNav() *ltnav.LtNav {
+	return ltnav.New()
+}
+
+func (i *implPublic) LtTickers() *ltticker.LtTicker {
+	return ltticker.New()
+}
+
+func (i *implPublic) OrderBook() *orderbook.OrderBook {
+	return orderbook.New()
+}
+
+func (i *implPublic) Ticker() *ticker.Ticker {
+
+	return ticker.New()
+}
+
+func (i *implPublic) Trade() *trade.Trade {
+	return trade.New()
+}
+
+func New() Public {
+	return &implPublic{}
 }

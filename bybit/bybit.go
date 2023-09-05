@@ -17,8 +17,6 @@ type bybitImpl struct {
 	client    *client.Client
 	isTestNet bool
 	webSocket ws.WebSocket
-	apiKey    string
-	secretKey string
 }
 
 func (b bybitImpl) Market() market.Market {
@@ -32,14 +30,10 @@ func (b bybitImpl) Ws() ws.WebSocket {
 func New(key, secretKey string, isTestNet bool) Bybit {
 	c := client.NewClient(key, secretKey)
 	wsClient, _ := client2.New(key, secretKey, isTestNet, true)
-	by := &bybitImpl{
+	return &bybitImpl{
 		market:    market.New(c),
 		client:    c,
 		isTestNet: isTestNet,
-		apiKey:    key,
-		secretKey: secretKey,
-		webSocket: ws.New(),
+		webSocket: ws.New().SetClient(wsClient),
 	}
-	by.webSocket.SetClient(wsClient)
-	return by
 }

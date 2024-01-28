@@ -57,3 +57,6 @@ type AggregateTrade struct {
 	Timestamp        int64  `json:"T"` // Timestamp
 	WasBuyerMaker    bool   `json:"m"` // Was the buyer the maker?
 }
+type ServerTimeResponse struct {
+	ServerTime int64 `json:"serverTime"` // UNIX timestamp in milliseconds
+}

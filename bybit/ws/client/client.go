@@ -43,6 +43,7 @@ type ChannelType string
 // Client is the main WebSocket client struct, managing the connection and its state.
 type Client struct {
 	closeOnce         sync.Once
+	connOnce          sync.Once
 	isClosed          bool
 	logger            *log.Logger
 	IsTestNet         bool
@@ -57,38 +58,69 @@ type Client struct {
 	MaxActiveTime     string
 	wsURL             string // WebSocket URL for dependency injection in tests
 
-	conn     *websocket.Conn
+	Conn     *websocket.Conn
 	connLock sync.Mutex
+}
+
+// NewPublicClient initializes a new public WSClient instance.
+func NewPublicClient(isTestNet bool, category string) (*Client, error) {
+	client := &Client{
+		logger:    log.New(os.Stdout, "[WebSocketClient] ", log.LstdFlags),
+		IsTestNet: isTestNet,
+		Channel:   Public,
+		Connected: make(chan struct{}),
+		Category:  category,
+	}
+	DefaultReqID = randomString(8)
+	return client, nil
+}
+
+// NewPrivateClient initializes a new private WSClient instance.
+func NewPrivateClient(apiKey, apiSecret string, isTestNet bool, maxActiveTime string, category string) (*Client, error) {
+	client := &Client{
+		logger:        log.New(os.Stdout, "[WebSocketClient] ", log.LstdFlags),
+		IsTestNet:     isTestNet,
+		ApiKey:        apiKey,
+		ApiSecret:     apiSecret,
+		Channel:       Private,
+		Connected:     make(chan struct{}),
+		MaxActiveTime: maxActiveTime,
+		Category:      category,
+	}
+	DefaultReqID = randomString(8)
+	return client, nil
 }
 
 // Connect establishes a WebSocket connection to the server based on the configuration.
 func (c *Client) Connect() error {
-	c.connLock.Lock()
-	defer c.connLock.Unlock()
-
-	if c.isClosed {
-		err := errors.New("connection already closed")
-		c.handleConnectionError(err)
-		return err
-	}
-
-	url := c.buildURL()
 	var err error
-	c.conn, _, err = websocket.DefaultDialer.Dial(url, nil)
-	if err != nil {
-		c.handleConnectionError(fmt.Errorf("failed to dial %s: %v", url, err))
-		c.conn = nil
-		return err
-	}
+	c.connOnce.Do(func() {
+		c.connLock.Lock()
+		defer c.connLock.Unlock()
 
-	c.logger.Printf("Connected to %s", url)
-	if c.OnConnected != nil {
-		c.OnConnected()
-	}
-	closeOnce(c.Connected) // Close the channel only once
+		if c.isClosed {
+			err = errors.New("connection already closed")
+			c.handleConnectionError(err)
+			return
+		}
 
-	go c.keepAlive()
-	return nil
+		url := c.buildURL()
+		c.Conn, _, err = websocket.DefaultDialer.Dial(url, nil)
+		if err != nil {
+			c.handleConnectionError(fmt.Errorf("failed to dial %s: %v", url, err))
+			c.Conn = nil
+			return
+		}
+
+		c.logger.Printf("Connected to %s", url)
+		if c.OnConnected != nil {
+			c.OnConnected()
+		}
+		closeOnce(c.Connected)
+
+		go c.keepAlive()
+	})
+	return err
 }
 
 // buildURL constructs the WebSocket URL based on client configuration.
@@ -123,35 +155,6 @@ func (c *Client) buildURL() string {
 	default:
 		return fmt.Sprintf("%s://%s/v5/public/linear", DefaultScheme, baseURL) // default URL
 	}
-}
-
-// NewPublicClient initializes a new public WSClient instance.
-func NewPublicClient(isTestNet bool, category string) (*Client, error) {
-	client := &Client{
-		logger:    log.New(os.Stdout, "[WebSocketClient] ", log.LstdFlags),
-		IsTestNet: isTestNet,
-		Channel:   Public,
-		Connected: make(chan struct{}),
-		Category:  category,
-	}
-	DefaultReqID = randomString(8)
-	return client, nil
-}
-
-// NewPrivateClient initializes a new private WSClient instance.
-func NewPrivateClient(apiKey, apiSecret string, isTestNet bool, maxActiveTime string, category string) (*Client, error) {
-	client := &Client{
-		logger:        log.New(os.Stdout, "[WebSocketClient] ", log.LstdFlags),
-		IsTestNet:     isTestNet,
-		ApiKey:        apiKey,
-		ApiSecret:     apiSecret,
-		Channel:       Private,
-		Connected:     make(chan struct{}),
-		MaxActiveTime: maxActiveTime,
-		Category:      category,
-	}
-	DefaultReqID = randomString(8)
-	return client, nil
 }
 
 // authenticateIfRequired authenticates the WebSocket client if the channel is private.
@@ -191,7 +194,7 @@ func (c *Client) sendPingAndHandleReconnection() {
 	c.connLock.Lock()
 	defer c.connLock.Unlock()
 
-	if c.isClosed || c.conn == nil {
+	if c.isClosed || c.Conn == nil {
 		return
 	}
 
@@ -205,7 +208,7 @@ func (c *Client) sendPingAndHandleReconnection() {
 		return
 	}
 
-	if err = c.conn.WriteMessage(websocket.TextMessage, jsonData); err != nil {
+	if err = c.Conn.WriteMessage(websocket.TextMessage, jsonData); err != nil {
 		c.logger.Printf("Error sending ping: %v", err)
 		go c.handleReconnection()
 		return
@@ -230,7 +233,7 @@ func (c *Client) Authenticate(apiKey, expires, signature string) error {
 	if err != nil {
 		return err
 	}
-	if err := c.conn.WriteMessage(websocket.TextMessage, jsonData); err != nil {
+	if err := c.Conn.WriteMessage(websocket.TextMessage, jsonData); err != nil {
 		c.handleConnectionError(err)
 		return err
 	}
@@ -245,11 +248,11 @@ func (c *Client) Close() {
 
 		c.isClosed = true
 		c.logger.Println("Connection closed")
-		if c.conn != nil {
-			if err := c.conn.Close(); err != nil && c.OnConnectionError != nil {
+		if c.Conn != nil {
+			if err := c.Conn.Close(); err != nil && c.OnConnectionError != nil {
 				c.OnConnectionError(err)
 			}
-			c.conn = nil
+			c.Conn = nil
 		}
 	})
 }
@@ -270,7 +273,7 @@ func (c *Client) Send(message []byte) error {
 		return errors.New("attempt to send message on closed connection")
 	}
 
-	if c.conn == nil {
+	if c.Conn == nil {
 		log.Println("Connection is nil, attempting to reconnect...")
 		if err := c.Connect(); err != nil {
 			log.Printf("Reconnection failed: %v", err)
@@ -278,11 +281,11 @@ func (c *Client) Send(message []byte) error {
 		}
 	}
 
-	if c.conn == nil {
+	if c.Conn == nil {
 		return errors.New("connection is still nil after attempting to reconnect")
 	}
 
-	if err := c.conn.WriteMessage(websocket.TextMessage, message); err != nil {
+	if err := c.Conn.WriteMessage(websocket.TextMessage, message); err != nil {
 		log.Printf("Error sending message: %v", err)
 		return err
 	}
@@ -295,11 +298,11 @@ func (c *Client) Receive() ([]byte, error) {
 	c.connLock.Lock()
 	defer c.connLock.Unlock()
 
-	if c.conn == nil {
+	if c.Conn == nil {
 		return nil, errors.New("attempt to receive message on nil connection")
 	}
 
-	_, message, err := c.conn.ReadMessage()
+	_, message, err := c.Conn.ReadMessage()
 	if err != nil {
 		log.Printf("Error receiving message: %v", err)
 		go c.handleReconnection()
@@ -319,9 +322,9 @@ func (c *Client) handleReconnection() {
 	}
 
 	c.logger.Println("Attempting to reconnect...")
-	if c.conn != nil {
-		_ = c.conn.Close()
-		c.conn = nil
+	if c.Conn != nil {
+		_ = c.Conn.Close()
+		c.Conn = nil
 	}
 
 	for i := 0; i < ReconnectionRetries; i++ {

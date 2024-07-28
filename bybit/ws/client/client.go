@@ -53,36 +53,37 @@ type Client struct {
 	OnConnectionError func(err error)
 	Category          string
 	MaxActiveTime     string
-	mu                sync.Mutex
 	wsURL             string // WebSocket URL for dependency injection in tests
+	connChan          chan *websocket.Conn
+	errorChan         chan error
+	once              sync.Once
+	mu                sync.RWMutex // For protecting Conn
 }
 
 // Connect establishes a WebSocket connection to the server based on the configuration.
 func (c *Client) Connect() error {
 	c.mu.Lock()
+	defer c.mu.Unlock()
+
 	if c.isClosed {
-		c.mu.Unlock()
 		err := errors.New("connection already closed")
 		c.handleConnectionError(err)
 		return err
 	}
-	url := c.buildURL()
-	c.mu.Unlock()
 
+	url := c.buildURL()
 	conn, _, err := websocket.DefaultDialer.Dial(url, nil)
 	if err != nil {
 		c.handleConnectionError(fmt.Errorf("failed to dial %s: %v", url, err))
 		return err
 	}
 
-	c.mu.Lock()
 	c.Conn = conn
 	c.logger.Printf("Connected to %s", url)
 	if c.OnConnected != nil {
 		c.OnConnected()
 	}
 	closeOnce(c.Connected) // Close the channel only once
-	c.mu.Unlock()
 
 	go c.keepAlive()
 
@@ -138,6 +139,8 @@ func NewPublicClient(isTestNet bool, category string) (*Client, error) {
 		Channel:   Public,
 		Connected: make(chan struct{}),
 		Category:  category,
+		connChan:  make(chan *websocket.Conn, 1),
+		errorChan: make(chan error, 1),
 	}
 	DefaultReqID = randomString(8)
 	return client, nil
@@ -154,6 +157,8 @@ func NewPrivateClient(apiKey, apiSecret string, isTestNet bool, maxActiveTime st
 		Connected:     make(chan struct{}),
 		MaxActiveTime: maxActiveTime,
 		Category:      category,
+		connChan:      make(chan *websocket.Conn, 1),
+		errorChan:     make(chan error, 1),
 	}
 	DefaultReqID = randomString(8)
 	return client, nil
@@ -193,36 +198,36 @@ func (c *Client) keepAlive() {
 
 // sendPingAndHandleReconnection sends a ping message to the WebSocket server and handles reconnection if the ping fails.
 func (c *Client) sendPingAndHandleReconnection() {
-	c.mu.Lock()
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
 	if c.isClosed {
-		c.mu.Unlock()
 		return
 	}
+
 	pingMsg := PingMsg{
 		ReqId: DefaultReqID,
 		Op:    PingOperation,
 	}
-	c.mu.Unlock()
-
 	jsonData, err := json.Marshal(pingMsg)
 	if err != nil {
 		c.logger.Printf("Error marshaling ping message: %v", err)
 		return
 	}
 
-	c.mu.Lock()
 	if err = c.Conn.WriteMessage(websocket.TextMessage, jsonData); err != nil {
-		c.mu.Unlock()
 		c.logger.Printf("Error sending ping: %v", err)
 		c.handleReconnection()
 		return
 	}
-	c.mu.Unlock()
 	c.logger.Println("Ping sent")
 }
 
 // Authenticate sends an authentication request to the WebSocket server.
 func (c *Client) Authenticate(apiKey, expires, signature string) error {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
 	if c.Channel != Private {
 		return errors.New("cannot authenticate on a public channel")
 	}
@@ -235,8 +240,6 @@ func (c *Client) Authenticate(apiKey, expires, signature string) error {
 	if err != nil {
 		return err
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	if err := c.Conn.WriteMessage(websocket.TextMessage, jsonData); err != nil {
 		c.handleConnectionError(err)
 		return err
@@ -250,9 +253,6 @@ func (c *Client) Close() {
 		c.mu.Lock()
 		defer c.mu.Unlock()
 
-		if c.isClosed {
-			return
-		}
 		c.isClosed = true
 		c.logger.Println("Connection closed")
 		if c.Conn != nil {
@@ -273,8 +273,8 @@ func randomString(n int) string {
 
 // Send sends a message to the WebSocket server.
 func (c *Client) Send(message []byte) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.mu.RLock()
+	defer c.mu.RUnlock()
 
 	if c.isClosed {
 		return errors.New("attempt to send message on closed connection")
@@ -303,8 +303,8 @@ func (c *Client) Send(message []byte) error {
 
 // Receive listens for a message from the WebSocket server and returns it.
 func (c *Client) Receive() ([]byte, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.mu.RLock()
+	defer c.mu.RUnlock()
 
 	if c.Conn == nil {
 		return nil, errors.New("attempt to receive message on nil connection")
